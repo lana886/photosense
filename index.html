@@ -1,0 +1,185 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="PhotoSense"><link rel="apple-touch-icon" href="icon.png">
+<title>PhotoSense AI</title>
+<style>
+/* Simple styles for the whole site */
+:root{color-scheme:light dark}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{font-family:Arial,sans-serif;line-height:1.5;max-width:900px;margin:0 auto;padding:16px}
+nav{display:flex;flex-wrap:wrap;gap:16px;border-bottom:1px solid gray;padding-bottom:10px}
+button,select,.btn{font:inherit;padding:8px 14px;margin:4px 4px 4px 0;display:inline-block}
+.split{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:20px;align-items:start}
+/* camera preview with the guide lines on top */
+#frame{position:relative;aspect-ratio:4/3;background:black}
+video,#report img{width:100%;display:block}
+#frame svg{position:absolute;inset:0;width:100%;height:100%;stroke:white;stroke-width:.3;fill:none}
+.g{display:none}
+[data-guide=thirds] .t,[data-guide=centre] .c,[data-guide=diagonal] .d{display:inline}
+#mark{position:absolute;width:30px;height:30px;margin:-15px;border:2px solid orange;border-radius:50%}
+small{display:block}
+label{display:block}
+meter{width:100%}
+.ex svg{width:100%;stroke:currentColor;fill:none}
+#chart{display:flex;align-items:end;gap:4px;height:90px}
+#chart i{width:20px;background:steelblue}
+#shots img{width:180px;display:block}
+</style></head><body>
+<header><nav><a href="#home">PhotoSense AI</a><a href="#studio">Studio</a><a href="#dashboard">Dashboard</a><a href="#about">About</a></nav></header>
+<main>
+<section id="home"><h1>Fix the photo before you take it.</h1><p>PhotoSense AI reads your live camera and tells you what to change: light, sharpness, framing and background. Your footage stays on your device.</p><a class="btn primary" href="#studio">Start photography assistant</a>
+<h2>How it works</h2><ol><li>Choose a scene type and start the camera.</li><li>Follow up to three suggestions while you frame.</li><li>Capture, then read your report and download it.</li></ol>
+<h2>Three ways to frame</h2><div class="split ex">
+<div><svg viewBox="0 0 90 60"><path d="M1 1h88v58H1zM30 1v58M60 1v58M1 20h88M1 40h88"/><circle cx="60" cy="20" r="6"/></svg><p>Rule of thirds: put a face or landmark where two lines cross.</p></div>
+<div><svg viewBox="0 0 90 60"><path d="M1 1h88v58H1zM45 1v58M20 59V20l25-12 25 12v39"/></svg><p>Symmetry: centre facades and reflections exactly.</p></div>
+<div><svg viewBox="0 0 90 60"><path d="M1 1h88v58H1zM1 59L55 20M89 59L55 20"/><circle cx="55" cy="16" r="4"/></svg><p>Leading lines: let roads and rails point to the subject.</p></div></div></section>
+<section id="studio" hidden><div class="split"><div><div id="frame" data-guide="thirds"><video playsinline muted></video>
+<svg viewBox="0 0 90 90" preserveAspectRatio="none"><path class="g t" d="M30 0V90M60 0V90M0 30H90M0 60H90"/><path class="g c" d="M45 0V90M0 45H90"/><path class="g d" d="M0 0L90 90M90 0L0 90"/></svg><div id="mark" title="Estimated centre of detail" hidden></div></div>
+<p id="status" role="status">Camera off</p><button id="start">Start camera</button><button id="stop">Stop camera</button><button id="shoot" class="primary" disabled>Capture photo</button></div>
+<div><label>Scene <select id="mode"></select></label><label>Guide <select id="guide"><option value="thirds">Thirds</option><option value="centre">Symmetry</option><option value="diagonal">Diagonals</option><option value="none">None</option></select></label><h2>Coach</h2><ul id="tips"></ul><div id="meters"></div></div></div></section>
+<section id="result" hidden><h2>Analysis</h2><div id="report"></div></section>
+<section id="dashboard" hidden><h2>Your photos</h2><p id="stats"></p><div id="chart"></div><div id="shots"></div><button id="clear">Delete all</button><h3>Tips</h3><ul><li>Window light from the side flatters faces and food.</li><li>Check the frame edges before you shoot.</li><li>Brace your elbows in low light.</li></ul></section>
+<section id="about" hidden><h2>About</h2><p>A learning tool for better shooting habits. Each frame is shrunk to 160 pixels wide and measured with classic image processing: brightness statistics, Laplacian variance for sharpness, and edge gradients for placement, clutter and tilt.</p><p>It does not recognise objects or faces, and does not estimate distance. The circle marks where detail is concentrated, which may not be your subject.</p></section>
+</main><footer>PhotoSense AI. Photos are stored only in this browser.</footer>
+<script>
+// Pure image analysis. Input: RGBA pixels of a small frame.
+const MODES = { // weights: light, contrast, sharpness, composition, background
+  Portrait:[25,10,25,20,20], Landscape:[20,20,20,30,10], Street:[20,20,25,25,10],
+  Food:[30,15,25,15,15], Product:[25,15,25,15,20], Architecture:[15,15,25,35,10] };
+const clamp = v => Math.max(0, Math.min(100, v));
+function analyze(d, w, h) {
+  const g = new Float32Array(w*h), n = w*h;
+  let sum=0, sq=0, dark=0, bright=0, left=0;
+  for (let i=0;i<n;i++) {
+    const v = g[i] = .299*d[i*4] + .587*d[i*4+1] + .114*d[i*4+2];
+    sum+=v; sq+=v*v; dark+=v<20; bright+=v>240; if (i%w < w/2) left+=v;
+  }
+  const mean=sum/n, contrast=Math.sqrt(Math.max(0,sq/n-mean*mean));
+  // loop over pixels: Laplacian for blur, gradients for edges
+  let ls=0, lq=0, e=0, ex=0, ey=0, border=0, bn=0, flat=0, sym=0, ts=0, tw=0, m=0;
+  for (let y=1;y<h-1;y++) for (let x=1;x<w-1;x++) {
+    const i=y*w+x, l=4*g[i]-g[i-1]-g[i+1]-g[i-w]-g[i+w];
+    const gx=g[i+1]-g[i-1], gy=g[i+w]-g[i-w], mag=Math.hypot(gx,gy);
+    ls+=l; lq+=l*l; e+=mag; ex+=mag*x; ey+=mag*y; flat+=mag<8; m++;
+    sym+=Math.abs(g[i]-g[y*w+w-1-x]);
+    if (x<w*.15||x>w*.85||y<h*.15) { border+=mag; bn++; }
+    if (mag>30) { const a=Math.atan2(gy,gx)*180/Math.PI, t=((a%90)+135)%90-45;
+      if (Math.abs(t)<15) { ts+=t*mag; tw+=mag; } }
+  }
+  const sharp=lq/m-(ls/m)**2, cx=e?ex/e/w:.5, cy=e?ey/e/h:.5;
+  const thirds=Math.min(...[1/3,2/3].flatMap(a=>[1/3,2/3].map(b=>Math.hypot(cx-a,cy-b))));
+  return { mean, contrast, dark:dark/n, bright:bright/n, sharp, cx, cy, thirds,
+    side:(2*left-(sum-left)*2)/n, clutter:bn&&e?(border/bn)/(e/m):0,
+    negative:flat/m, symmetry:clamp(100-sym/m*2), tilt:tw>e*.1?ts/tw:0 };
+}
+// turn measurements into scores (0-100) and tips
+function evaluate(a, mode) {
+  const centred = mode==='Architecture'||mode==='Product';
+  const off = centred ? Math.hypot(a.cx-.5,a.cy-.5) : a.thirds;
+  const scores = [
+    clamp(100-Math.abs(a.mean-125)*1.2-(a.dark+a.bright)*100),
+    clamp(a.contrast*2), clamp(a.sharp/2), clamp(100-off*300),
+    clamp(100-Math.max(0,a.clutter-.7)*120) ];
+  const W=MODES[mode], total=Math.round(scores.reduce((s,v,i)=>s+v*W[i],0)/100);
+  const tips=[];
+  const add=(c,sev,text,why)=>tips.push({rank:sev*W[c],text,why});
+  if (a.mean<75) add(0,3,'Too dark. Move closer to a window or lamp.','Dark frames lose detail and add noise.');
+  else if (a.mean>185||a.bright>.08) add(0,3,'Too bright. Turn away from the light or lower exposure.','Clipped highlights cannot be recovered.');
+  if (Math.abs(a.side)>45) add(0,1,`The ${a.side>0?'right':'left'} side is much darker. Turn toward the light or add a reflector.`,'Uneven light pulls the eye away.');
+  if (a.contrast<35) add(1,2,'The scene looks flat. Try side light or a contrasting background.','Contrast separates the subject.');
+  if (scores[2]<45) add(2,3,'Possible blur. Brace your camera and tap to focus.','Blur is hard to fix later. Plain scenes can also read as soft.');
+  if (off>.12) { const tx=centred?.5:a.cx<.5?1/3:2/3, ty=centred?.5:a.cy<.5?1/3:2/3, move=[];
+    if (Math.abs(a.cx-tx)>.07) move.push(a.cx<tx?'pan left':'pan right');
+    if (Math.abs(a.cy-ty)>.07) move.push(a.cy<ty?'tilt up':'tilt down');
+    if (move.length) add(3,2,`To place the detail ${centred?'at the centre':'on a third'}, ${move.join(' and ')}.`,'Deliberate placement gives the frame a clear focal point.'); }
+  if ((mode==='Architecture'||mode==='Landscape')&&Math.abs(a.tilt)>3) add(3,3,'Lines look tilted. Level the camera.','A slanted horizon or wall is very noticeable.');
+  if (a.clutter>1.1) add(4,2,'Busy edges. Move closer or find a plainer background.','Clutter competes with the subject.');
+  return { scores, total, tips:tips.sort((p,q)=>q.rank-p.rank).slice(0,3) };
+}
+if (typeof module!=='undefined') module.exports={analyze,evaluate,MODES};
+</script><script>
+// Camera, pages, reports and saving
+const $=s=>document.querySelector(s), NAMES=['Light','Contrast','Sharpness','Composition','Background'];
+const video=$('video'), work=document.createElement('canvas');
+let stream, timer, smooth, last, shown='', session=0, current;
+let saved=[]; try { saved=JSON.parse(localStorage.ps||'[]'); } catch {}
+Object.keys(MODES).forEach(m=>$('#mode').add(new Option(m)));
+// show the page that matches the #link
+function route() {
+  const page=['studio','result','dashboard','about'].includes(location.hash.slice(1))?location.hash.slice(1):'home';
+  document.querySelectorAll('main>section').forEach(s=>s.hidden=s.id!==page);
+  if (page!=='studio') stop();
+  if (page==='dashboard') dashboard();
+  if (page==='result') report(current||saved[0]);
+  scrollTo(0,0);
+}
+// ask for the camera and begin analysing
+async function start() {
+  stop(); const id=++session;
+  if (!navigator.mediaDevices?.getUserMedia) return status('Camera unsupported here. Open via http://localhost or HTTPS.');
+  status('Waiting for camera permission…');
+  try {
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:1280}}});
+    if (id!==session) return s.getTracks().forEach(t=>t.stop());
+    stream=s; video.srcObject=s; await video.play();
+    $('#frame').style.aspectRatio=`${video.videoWidth}/${video.videoHeight}`;
+    timer=setInterval(tick,700); $('#shoot').disabled=false; status('Analysing on this device');
+  } catch (e) {
+    stop(); status(e.name==='NotAllowedError'?'Camera blocked. Allow it in your browser’s site settings, then try again.':e.name==='NotFoundError'?'No camera found. Connect one and try again.':'Camera could not start. Close other apps using it.');
+  }
+}
+function stop() {
+  session++; clearInterval(timer); stream?.getTracks().forEach(t=>t.stop());
+  stream=null; smooth=null; video.srcObject=null; shown=''; $('#shoot').disabled=true;
+  $('#tips').innerHTML='<li>Start the camera to get advice.</li>'; $('#meters').innerHTML=''; $('#mark').hidden=true; status('Camera off');
+}
+const status=t=>$('#status').textContent=t;
+function read() {
+  work.width=160; work.height=Math.round(160*video.videoHeight/video.videoWidth);
+  const c=work.getContext('2d',{willReadFrequently:true}); c.drawImage(video,0,0,work.width,work.height);
+  return analyze(c.getImageData(0,0,work.width,work.height).data,work.width,work.height);
+}
+const meters=s=>s.map((v,i)=>`<label>${NAMES[i]} <b>${Math.round(v)}</b><meter max="100" low="45" high="70" optimum="100" value="${v}"></meter></label>`).join('');
+const list=t=>t.length?t.map(x=>`<li>${x.text}<small>${x.why}</small></li>`).join(''):'<li>Looks good. Take the shot.</li>';
+// runs every 700ms. Averaging with the last result stops the tips flickering
+function tick() {
+  const a=read();
+  if (smooth) for (const k in a) smooth[k]=smooth[k]*.5+a[k]*.5; else smooth={...a};
+  last=evaluate(smooth,$('#mode').value);
+  $('#meters').innerHTML=meters(last.scores);
+  const key=last.tips.map(t=>t.text).join();
+  if (key!==shown||!key) { shown=key; $('#tips').innerHTML=list(last.tips); }
+  Object.assign($('#mark').style,{left:smooth.cx*100+'%',top:smooth.cy*100+'%'}); $('#mark').hidden=false;
+}
+// take the photo and save a small copy
+function shoot() {
+  const c=document.createElement('canvas'), k=Math.min(1,1280/video.videoWidth);
+  c.width=video.videoWidth*k; c.height=video.videoHeight*k; c.getContext('2d').drawImage(video,0,0,c.width,c.height);
+  const a=read(), mode=$('#mode').value, t=document.createElement('canvas');
+  t.width=480; t.height=480*c.height/c.width; t.getContext('2d').drawImage(c,0,0,t.width,t.height);
+  const item={date:new Date().toLocaleString(),mode,a,...evaluate(a,mode),img:t.toDataURL('image/jpeg',.75)};
+  saved=[item,...saved].slice(0,12); persist();
+  current={...item,full:c.toDataURL('image/jpeg',.92)}; location.hash='result';
+}
+function persist() { try { localStorage.ps=JSON.stringify(saved); } catch { alert('Browser storage is full or blocked. Download this photo to keep it.'); } }
+function report(r) {
+  if (!r) return $('#report').innerHTML='<p>No photo yet. <a href="#studio">Open the studio</a> and take one.</p>';
+  const pick=f=>NAMES.filter((_,i)=>f(r.scores[i])).join(', ')||'None';
+  const detail=`Brightness ${r.a.mean.toFixed(0)}/255, contrast ${r.a.contrast.toFixed(0)}, shadows clipped ${(r.a.dark*100).toFixed(1)}%, highlights clipped ${(r.a.bright*100).toFixed(1)}%, symmetry ${r.a.symmetry.toFixed(0)}/100, open space ${(r.a.negative*100).toFixed(0)}%.`;
+  $('#report').innerHTML=`<img src="${r.full||r.img}" alt="Your photo"><h2>${r.total} / 100</h2><p>${r.mode}, ${r.date}</p>${meters(r.scores)}<p><b>Strengths:</b> ${pick(v=>v>=70)}<br><b>Weaknesses:</b> ${pick(v=>v<50)}</p><p>${detail}</p><h3>Next time</h3><ul>${list(r.tips)}</ul><p>The score is a weighted average of the five measures, weighted for ${r.mode.toLowerCase()} mode. It measures technique, not artistic merit.</p>`;
+  const txt=`PhotoSense AI report\n${r.date}, ${r.mode}\nScore ${r.total}/100\n${NAMES.map((n,i)=>n+': '+Math.round(r.scores[i])).join('\n')}\n${detail}\n${r.tips.map(t=>'- '+t.text).join('\n')}`;
+  for (const [label,name,href] of [['Download photo','photo.jpg',r.full||r.img],['Download report','report.txt','data:text/plain;charset=utf-8,'+encodeURIComponent(txt)]])
+    $('#report').append(Object.assign(document.createElement('a'),{textContent:label,download:name,href,className:'btn'}));
+}
+function dashboard() {
+  const n=saved.length;
+  $('#stats').textContent=n?`${n} saved. Average ${Math.round(saved.reduce((s,r)=>s+r.total,0)/n)}, best ${Math.max(...saved.map(r=>r.total))}.`:'No photos yet. Take one in the studio.';
+  $('#chart').innerHTML=[...saved].reverse().map(r=>`<i style="height:${r.total}%" title="${r.total}"></i>`).join('');
+  $('#shots').innerHTML=saved.map((r,i)=>`<button data-i="${i}"><img src="${r.img}" alt="">${r.total}, ${r.mode}<br>${r.date}</button>`).join('');
+  $('#clear').hidden=!n;
+}
+$('#start').onclick=start; $('#stop').onclick=stop; $('#shoot').onclick=shoot;
+$('#guide').onchange=e=>$('#frame').dataset.guide=e.target.value;
+$('#shots').onclick=e=>{const b=e.target.closest('button'); if(b){current=saved[b.dataset.i]; location.hash='result';}};
+$('#clear').onclick=()=>{if(confirm('Delete all saved photos?')){saved=[];current=null;persist();dashboard();}};
+addEventListener('hashchange',route); route();
+</script><script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');</script></body></html>
